@@ -1,0 +1,1288 @@
+
+"""
+Hostel Management System
+----------------------------------------------------------
+"""
+
+# ---------------------------------------
+# SECTION 0: Imports & basic utilities
+# ---------------------------------------
+import os
+import math
+import datetime
+import getpass
+import numpy as np
+import pandas as pd
+
+# Utility functions used across the application
+def now_str():
+    return datetime.datetime.now().isoformat(sep=" ", timespec="seconds")
+
+def today_str():
+    return datetime.date.today().isoformat()
+
+def gen_id(prefix="ID", length=6):
+    ts = int(datetime.datetime.now().timestamp() * 1000)
+    return f"{prefix}{ts % (10 ** length)}"
+
+def pause():
+    input("\nPress Enter to continue...")
+
+# ---------------------------------------
+# SECTION 1: File paths & initialization
+# ---------------------------------------
+DATA_DIR = "."
+BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+ADMIN_FILE = os.path.join(DATA_DIR, "admin.csv")
+
+FILES = {
+    "students": os.path.join(DATA_DIR, "students.csv"),
+    "rooms": os.path.join(DATA_DIR, "rooms.csv"),
+    "fees": os.path.join(DATA_DIR, "fees.csv"),
+    "mess_inventory": os.path.join(DATA_DIR, "mess_inventory.csv"),
+    "mess_menu": os.path.join(DATA_DIR, "mess_menu.csv"),
+    "mess_feedback": os.path.join(DATA_DIR, "mess_feedback.csv"),
+    "complaints": os.path.join(DATA_DIR, "complaints.csv"),
+    "attendance": os.path.join(DATA_DIR, "attendance.csv"),
+    "leaves": os.path.join(DATA_DIR, "leaves.csv"),
+    "room_transfers": os.path.join(DATA_DIR, "room_transfers.csv"),
+    "visitors": os.path.join(DATA_DIR, "visitors.csv"),
+    "expenses": os.path.join(DATA_DIR, "expenses.csv"),
+    "announcements": os.path.join(DATA_DIR, "announcements.csv"),
+}
+
+DEFAULT_ADMIN = {"Username": "admin", "Password": "hostel123"}
+
+def ensure_dir(path):
+    if not os.path.exists(path):
+        os.makedirs(path, exist_ok=True)
+
+def backup_file(path):
+    ensure_dir(BACKUP_DIR)
+    if os.path.exists(path):
+        try:
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            base = os.path.basename(path)
+            dest = os.path.join(BACKUP_DIR, f"{os.path.splitext(base)[0]}_{ts}.csv")
+            df = pd.read_csv(path)
+            df.to_csv(dest, index=False)
+        except Exception:
+            try:
+                with open(path, "rb") as rf, open(dest, "wb") as wf:
+                    wf.write(rf.read())
+            except Exception:
+                pass
+
+def ensure_csvs_and_headers():
+    definitions = {
+        "students": ["RegNo","Name","Year","Dept","Contact","Block","RoomNo","BedNo","Status"],
+        "rooms": ["RoomID","Block","Floor","RoomNo","Type","Capacity","CurrentOccupancy","Rent"],
+        "fees": ["FeeID","RegNo","TotalFee","Paid","Due","DueDate","Status","InvoiceNo","PaidOn","TxnID"],
+        "mess_inventory": ["ItemID","Name","Quantity","Unit","UnitPrice","TotalValue","IdealQuantity","LastPurchase"],
+        "mess_menu": ["Day","Breakfast","Lunch","Snacks","Dinner"],
+        "mess_feedback": ["FeedbackID","RegNo","Date","Rating","Comment"],
+        "complaints": ["ComplaintID","RegNo","Name","Type","Description","Status","Date","ResolvedOn","Remarks"],
+        "attendance": ["Date","RegNo","Status"],
+        "leaves": ["LeaveID","RegNo","FromDate","ToDate","Reason","Status","AppliedOn","HandledOn"],
+        "room_transfers": ["ReqID","RegNo","FromRoom","ToRoom","Reason","Status","RequestedOn","HandledOn"],
+        "visitors": ["VisitorID","RegNo","VisitorName","Relation","VisitDate","CheckIn","CheckOut","VerifiedBy"],
+        "expenses": ["ExpenseID","Title","Amount","Date","Category","Notes"],
+        "announcements": ["AnnID","Title","Body","PostedOn","ExpiresOn"]
+    }
+    for key, cols in definitions.items():
+        path = FILES[key]
+        if not os.path.exists(path):
+            pd.DataFrame(columns=cols).to_csv(path, index=False)
+        else:
+            try:
+                df = pd.read_csv(path, dtype=str).fillna("")
+                changed = False
+                for c in cols:
+                    if c not in df.columns:
+                        df[c] = ""
+                        changed = True
+                if changed:
+                    backup_file(path)
+                    df.to_csv(path, index=False)
+            except Exception:
+                backup_file(path)
+                pd.DataFrame(columns=cols).to_csv(path, index=False)
+    if not os.path.exists(ADMIN_FILE):
+        pd.DataFrame([DEFAULT_ADMIN]).to_csv(ADMIN_FILE, index=False)
+    else:
+        try:
+            adf = pd.read_csv(ADMIN_FILE, dtype=str).fillna("")
+            if adf.empty:
+                pd.DataFrame([DEFAULT_ADMIN]).to_csv(ADMIN_FILE, index=False)
+        except Exception:
+            pd.DataFrame([DEFAULT_ADMIN]).to_csv(ADMIN_FILE, index=False)
+
+# ---------------------------------------
+# SECTION 2: Load/save helpers
+# ---------------------------------------
+def load_df(key):
+    path = FILES[key]
+    try:
+        return pd.read_csv(path, dtype=str).fillna("")
+    except Exception:
+        return pd.DataFrame()
+
+def save_df(key, df):
+    path = FILES[key]
+    backup_file(path)
+    if key == "rooms":
+        if "Capacity" in df.columns:
+            df["Capacity"] = pd.to_numeric(df["Capacity"].fillna(0), errors="coerce").fillna(0).astype(int)
+        if "CurrentOccupancy" in df.columns:
+            df["CurrentOccupancy"] = pd.to_numeric(df["CurrentOccupancy"].fillna(0), errors="coerce").fillna(0).astype(int)
+    if key == "mess_inventory":
+        if "Quantity" in df.columns:
+            df["Quantity"] = pd.to_numeric(df["Quantity"].fillna(0), errors="coerce").fillna(0.0)
+        if "UnitPrice" in df.columns:
+            df["UnitPrice"] = pd.to_numeric(df["UnitPrice"].fillna(0), errors="coerce").fillna(0.0)
+        if "TotalValue" in df.columns:
+            try:
+                q = df["Quantity"].astype(float)
+                p = df["UnitPrice"].astype(float)
+                df["TotalValue"] = (q * p).round(2)
+            except Exception:
+                df["TotalValue"] = df["TotalValue"].fillna(0)
+    if key == "fees":
+        if "TotalFee" in df.columns:
+            df["TotalFee"] = pd.to_numeric(df["TotalFee"].fillna(0), errors="coerce").fillna(0.0)
+        if "Paid" in df.columns:
+            df["Paid"] = pd.to_numeric(df["Paid"].fillna(0), errors="coerce").fillna(0.0)
+        if "Due" in df.columns:
+            df["Due"] = pd.to_numeric(df["Due"].fillna(0), errors="coerce").fillna(0.0)
+    try:
+        df.to_csv(path, index=False)
+    except Exception:
+        df.astype(str).to_csv(path, index=False)
+
+# ---------------------------------------
+# SECTION 3: Admin credentials helpers
+# ---------------------------------------
+def get_admin_credentials():
+    try:
+        df = pd.read_csv(ADMIN_FILE, dtype=str).fillna("")
+        if df.empty:
+            pd.DataFrame([DEFAULT_ADMIN]).to_csv(ADMIN_FILE, index=False)
+            return DEFAULT_ADMIN["Username"], DEFAULT_ADMIN["Password"]
+        row = df.iloc[0].to_dict()
+        return row.get("Username","admin"), row.get("Password","hostel123")
+    except Exception:
+        pd.DataFrame([DEFAULT_ADMIN]).to_csv(ADMIN_FILE, index=False)
+        return DEFAULT_ADMIN["Username"], DEFAULT_ADMIN["Password"]
+
+def change_admin_password():
+    try:
+        df = pd.read_csv(ADMIN_FILE, dtype=str).fillna("")
+    except:
+        df = pd.DataFrame([DEFAULT_ADMIN])
+    cur = df.at[0, "Password"]
+    old = getpass.getpass("Enter current password: ").strip()
+    if old != cur:
+        print("Incorrect current password.")
+        return
+    new = getpass.getpass("Enter new password: ").strip()
+    if not new:
+        print("Password cannot be empty.")
+        return
+    df.at[0, "Password"] = new
+    backup_file(ADMIN_FILE)
+    df.to_csv(ADMIN_FILE, index=False)
+    print("Admin password updated.")
+
+# ---------------------------------------
+# SECTION 4: Finance helpers (late fees)
+# ---------------------------------------
+def apply_late_fees():
+    fees = load_df("fees")
+    if fees.empty:
+        return
+    changed = False
+    today = datetime.date.today()
+    for idx, row in fees.iterrows():
+        try:
+            status = str(row.get("Status","")).lower()
+            if status == "paid":
+                continue
+            dd = row.get("DueDate","")
+            if not dd:
+                continue
+            try:
+                due_date = datetime.date.fromisoformat(dd)
+            except:
+                try:
+                    due_date = datetime.datetime.strptime(dd, "%Y-%m-%d").date()
+                except:
+                    continue
+            if today > due_date:
+                days = (today - due_date).days
+                late = 50 * days
+                prev_due = float(row.get("Due") or 0.0)
+                fees.at[idx, "Due"] = f"{prev_due + late:.2f}"
+                changed = True
+        except Exception:
+            continue
+    if changed:
+        save_df("fees", fees)
+
+# ---------------------------------------
+# SECTION 5: Dashboard & Analytics
+# ---------------------------------------
+def admin_dashboard():
+    apply_late_fees()
+    students = load_df("students")
+    rooms = load_df("rooms")
+    fees = load_df("fees")
+    complaints = load_df("complaints")
+    feedback = load_df("mess_feedback")
+
+    if not rooms.empty:
+        rooms["Capacity"] = pd.to_numeric(rooms["Capacity"].fillna(0), errors="coerce").fillna(0).astype(int)
+        rooms["CurrentOccupancy"] = pd.to_numeric(rooms["CurrentOccupancy"].fillna(0), errors="coerce").fillna(0).astype(int)
+    total_students = len(students)
+    total_rooms = len(rooms)
+    total_capacity = int(rooms["Capacity"].sum()) if not rooms.empty else 0
+    occupied = int(rooms["CurrentOccupancy"].sum()) if not rooms.empty else 0
+    occupancy_pct = (occupied / total_capacity * 100) if total_capacity else 0.0
+    pending_comp = len(complaints[complaints["Status"].str.lower() != "resolved"]) if not complaints.empty else 0
+    pending_fees = 0.0
+    if not fees.empty:
+        try:
+            pending_fees = float(fees[fees["Status"].str.lower() != "paid"]["Due"].astype(float).sum() or 0.0)
+        except:
+            pending_fees = 0.0
+    avg_rating = None
+    if not feedback.empty:
+        try:
+            avg_rating = feedback["Rating"].astype(float).mean()
+        except:
+            avg_rating = None
+
+    print("\n==============================")
+    print("🏠  ADMIN DASHBOARD")
+    print("==============================")
+    print(f"Total students: {total_students}")
+    print(f"Rooms: {total_rooms} | Capacity: {total_capacity} | Occupied: {occupied}")
+    print(f"Occupancy: {occupancy_pct:.1f}%")
+    print(f"Pending complaints: {pending_comp}")
+    print(f"Pending fees (₹): {pending_fees:.2f}")
+    if avg_rating is not None and not math.isnan(avg_rating):
+        print(f"Average Mess Rating: {avg_rating:.2f}/5")
+    else:
+        print("Average Mess Rating: N/A")
+
+    inv = load_df("mess_inventory")
+    alerts = []
+    for _, r in inv.iterrows():
+        try:
+            qty = float(r.get("Quantity", 0) or 0)
+            ideal = float(r.get("IdealQuantity", 0) or 0)
+            if ideal > 0 and (qty / ideal * 100) < 10:
+                alerts.append((r.get("Name",""), qty, ideal))
+        except:
+            continue
+    if alerts:
+        print("\n*** Inventory alerts (<10% ideal) ***")
+        for name, q, ideal in alerts:
+            print(f"- {name}: {q}/{ideal}")
+    pause()
+
+# ---------------------------------------
+# SECTION 6: Student Management
+# ---------------------------------------
+def add_student():
+    students = load_df("students")
+    reg = input("Enter RegNo (e.g. 25BCE2801): ").strip()
+    if reg == "" or ((students["RegNo"] == reg).any()):
+        print("Invalid or existing RegNo.")
+        return
+    name = input("Name: ").strip()
+    year = input("Year: ").strip()
+    dept = input("Dept: ").strip()
+    contact = input("Contact: ").strip()
+    students.loc[len(students)] = {"RegNo": reg, "Name": name, "Year": year, "Dept": dept, "Contact": contact, "Block":"", "RoomNo":"", "BedNo":"", "Status":"active"}
+    save_df("students", students)
+    print("Student added.")
+
+def view_students():
+    students = load_df("students")
+    print("\n=== STUDENTS LIST ===")
+    print(students.to_string(index=False) if not students.empty else "No students.")
+    pause()
+
+def search_student():
+    students = load_df("students")
+    q = input("Search (RegNo/Name/Year): ").strip()
+    res = students[
+        (students["RegNo"].str.contains(q, case=False, na=False)) |
+        (students["Name"].str.contains(q, case=False, na=False)) |
+        (students["Year"].astype(str).str.contains(q, na=False))
+    ]
+    print(res.to_string(index=False) if not res.empty else "No matches.")
+    pause()
+
+def update_student():
+    students = load_df("students")
+    reg = input("RegNo to update: ").strip()
+    if not ((students["RegNo"] == reg).any()):
+        print("Not found.")
+        return
+    idx = students[students["RegNo"] == reg].index[0]
+    print("Leave blank to keep current.")
+    for col in ["Name","Year","Dept","Contact"]:
+        old = students.at[idx, col]
+        val = input(f"{col} ({old}): ").strip()
+        if val != "":
+            students.at[idx, col] = val
+    save_df("students", students)
+    print("Updated.")
+
+def delete_student():
+    students = load_df("students")
+    reg = input("RegNo to delete: ").strip()
+    if not ((students["RegNo"] == reg).any()):
+        print("Student not found.")
+        return
+    confirm = input("Type DELETE to confirm deletion: ").strip()
+    if confirm != "DELETE":
+        print("Cancelled.")
+        return
+    idx = students[students["RegNo"] == reg].index[0]
+    roomno = students.at[idx, "RoomNo"]
+    if roomno not in ["", "nan"]:
+        rooms = load_df("rooms")
+        old_room = rooms[rooms["RoomNo"] == str(roomno)]
+        if not old_room.empty:
+            roomid = old_room.iloc[0]["RoomID"]
+            ridx = rooms[rooms["RoomID"] == roomid].index[0]
+            rooms.at[ridx, "CurrentOccupancy"] = max(0, int(rooms.at[ridx, "CurrentOccupancy"]) - 1)
+            save_df("rooms", rooms)
+    students = students[students["RegNo"] != reg].reset_index(drop=True)
+    save_df("students", students)
+    print("Student deleted.")
+
+# ---------------------------------------
+# SECTION 7: Room Management & Transfers
+# ---------------------------------------
+def add_room():
+    rooms = load_df("rooms")
+    rid = input("RoomID (unique): ").strip()
+    if rid == "" or ((rooms["RoomID"] == rid).any()):
+        print("Invalid or exists.")
+        return
+    block = input("Block: ").strip()
+    floor = input("Floor: ").strip()
+    roomno = input("RoomNo: ").strip()
+    rtype = input("Type (single/double): ").strip()
+    try:
+        cap = int(input("Capacity: ").strip())
+    except:
+        print("Invalid capacity.")
+        return
+    try:
+        rent = float(input("Rent: ").strip())
+    except:
+        rent = 0.0
+    rooms.loc[len(rooms)] = {"RoomID": rid, "Block": block, "Floor": floor, "RoomNo": roomno, "Type": rtype, "Capacity": cap, "CurrentOccupancy": 0, "Rent": rent}
+    save_df("rooms", rooms)
+    print("Room added.")
+
+def list_rooms():
+    rooms = load_df("rooms")
+    print("\n=== ROOM LIST ===")
+    print(rooms.to_string(index=False) if not rooms.empty else "No rooms.")
+    pause()
+
+def show_available_rooms():
+    rooms = load_df("rooms")
+    if rooms.empty:
+        print("No rooms.")
+        pause()
+        return
+    rooms["Capacity"] = pd.to_numeric(rooms["Capacity"].fillna(0), errors="coerce").astype(int)
+    rooms["CurrentOccupancy"] = pd.to_numeric(rooms["CurrentOccupancy"].fillna(0), errors="coerce").astype(int)
+    avail = rooms[rooms["CurrentOccupancy"] < rooms["Capacity"]]
+    print(avail.to_string(index=False) if not avail.empty else "No available rooms.")
+    pause()
+
+def allocate_room_to_student():
+    students = load_df("students")
+    rooms = load_df("rooms")
+    reg = input("Student RegNo: ").strip()
+    if not ((students["RegNo"] == reg).any()):
+        print("Student not found.")
+        return
+    sidx = students[students["RegNo"] == reg].index[0]
+    if students.at[sidx, "RoomNo"] not in ["", "nan"]:
+        print("Student already allocated.")
+        return
+    rooms["Capacity"] = pd.to_numeric(rooms["Capacity"].fillna(0), errors="coerce").astype(int)
+    rooms["CurrentOccupancy"] = pd.to_numeric(rooms["CurrentOccupancy"].fillna(0), errors="coerce").astype(int)
+    avail = rooms[rooms["CurrentOccupancy"] < rooms["Capacity"]]
+    if avail.empty:
+        print("No available rooms.")
+        return
+    print(avail[["RoomID","RoomNo","Block","Type","Capacity","CurrentOccupancy"]].to_string(index=False))
+    pick = input("Enter RoomID to allocate: ").strip()
+    if not ((rooms["RoomID"] == pick).any()):
+        print("Invalid RoomID.")
+        return
+    ridx = rooms[rooms["RoomID"] == pick].index[0]
+    rooms.at[ridx, "CurrentOccupancy"] = int(rooms.at[ridx, "CurrentOccupancy"]) + 1
+    bedno = str(int(rooms.at[ridx, "CurrentOccupancy"]))
+    students.at[sidx, "Block"] = rooms.at[ridx, "Block"]
+    students.at[sidx, "RoomNo"] = rooms.at[ridx, "RoomNo"]
+    students.at[sidx, "BedNo"] = bedno
+    fees = load_df("fees")
+    fid = gen_id("F",6)
+    rent = float(rooms.at[ridx, "Rent"] or 0.0)
+    fees.loc[len(fees)] = {"FeeID": fid, "RegNo": reg, "TotalFee": rent, "Paid": 0.0, "Due": rent, "DueDate": (datetime.date.today()+datetime.timedelta(days=30)).isoformat(), "Status":"pending", "InvoiceNo": f"INV-{reg}-{fid}", "PaidOn":"", "TxnID":""}
+    save_df("rooms", rooms)
+    save_df("students", students)
+    save_df("fees", fees)
+    print(f"Allocated {reg} to {pick}, bed {bedno}.")
+
+def delete_room():
+    rooms = load_df("rooms")
+    rid = input("RoomID to delete: ").strip()
+    if not ((rooms["RoomID"] == rid).any()):
+        print("Room not found.")
+        return
+    idx = rooms[rooms["RoomID"] == rid].index[0]
+    occ = int(rooms.at[idx, "CurrentOccupancy"] or 0)
+    if occ > 0:
+        print("Cannot delete occupied room. Vacate occupants first.")
+        return
+    confirm = input("Type DELETE to confirm room deletion: ").strip()
+    if confirm != "DELETE":
+        print("Cancelled.")
+        return
+    rooms = rooms[rooms["RoomID"] != rid].reset_index(drop=True)
+    save_df("rooms", rooms)
+    print("Room deleted.")
+
+def student_request_room_transfer(reg=None):
+    transfers = load_df("room_transfers")
+    students = load_df("students")
+    if reg is None:
+        reg = input("Your RegNo: ").strip()
+    if not ((students["RegNo"] == reg).any()):
+        print("Student not found.")
+        return
+    from_room = students[students["RegNo"] == reg]["RoomNo"].iloc[0]
+    to_room = input("Desired RoomID: ").strip()
+    reason = input("Reason: ").strip()
+    rid = gen_id("TR",6)
+    transfers.loc[len(transfers)] = {"ReqID": rid, "RegNo": reg, "FromRoom": from_room, "ToRoom": to_room, "Reason": reason, "Status": "pending", "RequestedOn": now_str(), "HandledOn": ""}
+    save_df("room_transfers", transfers)
+    print("Requested transfer.")
+
+def view_transfer_requests_admin():
+    transfers = load_df("room_transfers")
+    print(transfers.to_string(index=False) if not transfers.empty else "No transfer requests.")
+    pause()
+
+def handle_transfer_request_admin():
+    transfers = load_df("room_transfers")
+    rooms = load_df("rooms")
+    students = load_df("students")
+    if transfers.empty:
+        print("No transfer requests.")
+        return
+    print(transfers.to_string(index=False))
+    reqid = input("ReqID to handle: ").strip()
+    if not ((transfers["ReqID"] == reqid).any()):
+        print("Not found.")
+        return
+    idx = transfers[transfers["ReqID"] == reqid].index[0]
+    req = transfers.loc[idx]
+    action = input("Approve (A) / Reject (R): ").strip().upper()
+    if action == "A":
+        to_room = req["ToRoom"]
+        if not ((rooms["RoomID"] == to_room).any()):
+            print("Target room not present.")
+            return
+        tridx = rooms[rooms["RoomID"] == to_room].index[0]
+        if int(rooms.at[tridx, "CurrentOccupancy"]) >= int(rooms.at[tridx, "Capacity"]):
+            print("Target room full.")
+            return
+        reg = req["RegNo"]
+        from_roomno = req["FromRoom"]
+        old_room_rows = rooms[rooms["RoomNo"] == str(from_roomno)]
+        if not old_room_rows.empty:
+            old_roomid = old_room_rows.iloc[0]["RoomID"]
+            oridx = rooms[rooms["RoomID"] == old_roomid].index[0]
+            rooms.at[oridx,"CurrentOccupancy"] = max(0,int(rooms.at[oridx,"CurrentOccupancy"]) - 1)
+        rooms.at[tridx,"CurrentOccupancy"] = int(rooms.at[tridx,"CurrentOccupancy"]) + 1
+        bedno = str(int(rooms.at[tridx,"CurrentOccupancy"]))
+        sidx = students[students["RegNo"] == reg].index[0]
+        students.at[sidx,"RoomNo"] = rooms.at[tridx,"RoomNo"]
+        students.at[sidx,"Block"] = rooms.at[tridx,"Block"]
+        students.at[sidx,"BedNo"] = bedno
+        transfers.at[idx,"Status"] = "approved"
+        transfers.at[idx,"HandledOn"] = now_str()
+        save_df("rooms", rooms)
+        save_df("students", students)
+        save_df("room_transfers", transfers)
+        print("Approved.")
+    elif action == "R":
+        transfers.at[idx,"Status"] = "rejected"
+        transfers.at[idx,"HandledOn"] = now_str()
+        save_df("room_transfers", transfers)
+        print("Rejected.")
+    else:
+        print("Invalid.")
+
+# ---------------------------------------
+# SECTION 8: Attendance & Leave
+# ---------------------------------------
+def mark_attendance_admin():
+    att = load_df("attendance")
+    date = input(f"Date [default {today_str()}]: ").strip() or today_str()
+    reg = input("RegNo: ").strip()
+    status = input("Status (present/absent/leave) [present]: ").strip().lower() or "present"
+    att.loc[len(att)] = {"Date": date, "RegNo": reg, "Status": status}
+    save_df("attendance", att)
+    print("Attendance recorded.")
+
+def student_mark_attendance(reg):
+    att = load_df("attendance")
+    date = today_str()
+    att.loc[len(att)] = {"Date": date, "RegNo": reg, "Status": "present"}
+    save_df("attendance", att)
+    print("Marked present for today.")
+
+def view_attendance_student(reg):
+    att = load_df("attendance")
+    df = att[att["RegNo"] == reg]
+    if df.empty:
+        print("No records.")
+    else:
+        print(df.to_string(index=False))
+        total = len(df)
+        present = len(df[df["Status"].str.lower() == "present"])
+        pct = (present / total) * 100 if total else 0.0
+        print(f"Total: {total} | Present: {present} | Attendance%: {pct:.1f}%")
+    pause()
+
+def apply_leave_student():
+    leaves = load_df("leaves")
+    reg = input("RegNo: ").strip()
+    frm = input("From (YYYY-MM-DD): ").strip()
+    to = input("To (YYYY-MM-DD): ").strip()
+    reason = input("Reason: ").strip()
+    lid = gen_id("L",6)
+    leaves.loc[len(leaves)] = {"LeaveID": lid, "RegNo": reg, "FromDate": frm, "ToDate": to, "Reason": reason, "Status": "pending", "AppliedOn": now_str(), "HandledOn": ""}
+    save_df("leaves", leaves)
+    print("Leave applied (pending).")
+
+def view_leaves_admin():
+    leaves = load_df("leaves")
+    print(leaves.to_string(index=False) if not leaves.empty else "No leaves.")
+    pause()
+
+def handle_leave_admin():
+    leaves = load_df("leaves")
+    if leaves.empty:
+        print("No leaves.")
+        return
+    print(leaves.to_string(index=False))
+    lid = input("LeaveID to handle: ").strip()
+    if not ((leaves["LeaveID"] == lid).any()):
+        print("Not found.")
+        return
+    idx = leaves[leaves["LeaveID"] == lid].index[0]
+    action = input("Approve (A) / Reject (R): ").strip().upper()
+    if action == "A":
+        leaves.at[idx,"Status"] = "approved"
+        leaves.at[idx,"HandledOn"] = now_str()
+        reg = leaves.at[idx,"RegNo"]
+        try:
+            d1 = datetime.date.fromisoformat(leaves.at[idx,"FromDate"])
+            d2 = datetime.date.fromisoformat(leaves.at[idx,"ToDate"])
+            att = load_df("attendance")
+            cur = d1
+            while cur <= d2:
+                att.loc[len(att)] = {"Date": cur.isoformat(), "RegNo": reg, "Status": "leave"}
+                cur += datetime.timedelta(days=1)
+            save_df("attendance", att)
+        except:
+            pass
+        save_df("leaves", leaves)
+        print("Approved.")
+    elif action == "R":
+        leaves.at[idx,"Status"] = "rejected"
+        leaves.at[idx,"HandledOn"] = now_str()
+        save_df("leaves", leaves)
+        print("Rejected.")
+    else:
+        print("Invalid.")
+
+# ---------------------------------------
+# SECTION 9: Mess Management (Inventory/Menu/Feedback)
+# ---------------------------------------
+def add_mess_item():
+    inv = load_df("mess_inventory")
+    name = input("Item name: ").strip()
+    try:
+        qty = float(input("Quantity: ").strip() or 0)
+    except:
+        qty = 0.0
+    unit = input("Unit (kg/litre/unit): ").strip() or "kg"
+    try:
+        unit_price = float(input("Unit Price (₹ per unit): ").strip() or 0)
+    except:
+        unit_price = 0.0
+    try:
+        ideal = float(input("Ideal/Reorder quantity: ").strip() or qty)
+    except:
+        ideal = qty
+    iid = gen_id("MI",6)
+    total_value = round(qty * unit_price, 2)
+    inv.loc[len(inv)] = {"ItemID": iid, "Name": name, "Quantity": qty, "Unit": unit, "UnitPrice": unit_price, "TotalValue": total_value, "IdealQuantity": ideal, "LastPurchase": today_str()}
+    save_df("mess_inventory", inv)
+    print("Item added.")
+
+def view_mess_inventory():
+    inv = load_df("mess_inventory")
+    print("\n=== MESS INVENTORY ===")
+    if inv.empty:
+        print("No items.")
+    else:
+        try:
+            inv["TotalValue"] = inv["TotalValue"].astype(float)
+            total = inv["TotalValue"].sum()
+        except:
+            total = 0.0
+        print(inv.to_string(index=False))
+        print(f"\nTotal inventory value: ₹{total:.2f}")
+    pause()
+
+def update_mess_item():
+    inv = load_df("mess_inventory")
+    if inv.empty:
+        print("No items.")
+        return
+    print(inv[["ItemID","Name","Quantity","Unit","UnitPrice"]].to_string(index=False))
+    iid = input("ItemID to update: ").strip()
+    if not ((inv["ItemID"] == iid).any()):
+        print("Not found.")
+        return
+    idx = inv[inv["ItemID"] == iid].index[0]
+    try:
+        new_qty = input(f"New Quantity (current {inv.at[idx,'Quantity']}): ").strip()
+        if new_qty != "":
+            inv.at[idx,"Quantity"] = float(new_qty)
+    except:
+        print("Invalid quantity input, skipping.")
+    try:
+        new_price = input(f"New UnitPrice (current {inv.at[idx,'UnitPrice']}): ").strip()
+        if new_price != "":
+            inv.at[idx,"UnitPrice"] = float(new_price)
+    except:
+        print("Invalid price input, skipping.")
+    try:
+        inv.at[idx,"TotalValue"] = round(float(inv.at[idx,"Quantity"]) * float(inv.at[idx,"UnitPrice"]), 2)
+    except:
+        pass
+    save_df("mess_inventory", inv)
+    print("Updated item.")
+
+def delete_mess_item():
+    inv = load_df("mess_inventory")
+    if inv.empty:
+        print("No items.")
+        return
+    print(inv[["ItemID","Name","Quantity"]].to_string(index=False))
+    iid = input("ItemID to delete: ").strip()
+    if not ((inv["ItemID"] == iid).any()):
+        print("Not found.")
+        return
+    confirm = input("Type DELETE to confirm removal: ").strip()
+    if confirm != "DELETE":
+        print("Cancelled.")
+        return
+    inv = inv[inv["ItemID"] != iid].reset_index(drop=True)
+    save_df("mess_inventory", inv)
+    print("Item deleted.")
+
+def set_weekly_mess_menu():
+    menu = load_df("mess_menu")
+    day = input("Day (Monday..Sunday): ").strip().capitalize()
+    bf = input("Breakfast: ").strip()
+    lunch = input("Lunch: ").strip()
+    snacks = input("Snacks: ").strip()
+    dinner = input("Dinner: ").strip()
+    menu = menu[menu["Day"].str.lower() != day.lower()]
+    menu.loc[len(menu)] = {"Day": day, "Breakfast": bf, "Lunch": lunch, "Snacks": snacks, "Dinner": dinner}
+    save_df("mess_menu", menu)
+    print("Menu set.")
+
+def view_weekly_menu():
+    menu = load_df("mess_menu")
+    print(menu.to_string(index=False) if not menu.empty else "No menu set.")
+    pause()
+
+def todays_menu():
+    menu = load_df("mess_menu")
+    today = datetime.datetime.today().strftime("%A")
+    row = menu[menu["Day"].str.lower() == today.lower()]
+    print(f"--- Today's Menu ({today}) ---")
+    if row.empty:
+        print("No menu today.")
+    else:
+        r = row.iloc[0]
+        print(f"Breakfast: {r['Breakfast']}\nLunch: {r['Lunch']}\nSnacks: {r['Snacks']}\nDinner: {r['Dinner']}")
+    pause()
+
+def give_mess_feedback(reg):
+    fb = load_df("mess_feedback")
+    try:
+        rating = int(input("Rating (1-5): ").strip())
+        if rating < 1 or rating > 5:
+            raise ValueError()
+    except:
+        print("Invalid rating.")
+        return
+    comment = input("Comment (optional): ").strip()
+    fid = gen_id("FB",6)
+    fb.loc[len(fb)] = {"FeedbackID": fid, "RegNo": reg, "Date": today_str(), "Rating": rating, "Comment": comment}
+    save_df("mess_feedback", fb)
+    print("Thanks for feedback!")
+
+def view_mess_feedback():
+    fb = load_df("mess_feedback")
+    if fb.empty:
+        print("No feedback yet.")
+    else:
+        print(fb.to_string(index=False))
+        try:
+            avg = fb["Rating"].astype(float).mean()
+            print(f"\nAverage Rating: {avg:.2f}")
+        except:
+            pass
+    pause()
+
+def consume_mess_item():
+    inv = load_df("mess_inventory")
+    if inv.empty:
+        print("No inventory.")
+        return
+    print(inv[["ItemID","Name","Quantity","Unit"]].to_string(index=False))
+    iid = input("ItemID used: ").strip()
+    if not ((inv["ItemID"] == iid).any()):
+        print("Invalid.")
+        return
+    try:
+        used = float(input("Quantity used: ").strip() or 0)
+    except:
+        used = 0.0
+    idx = inv[inv["ItemID"] == iid].index[0]
+    inv.at[idx,"Quantity"] = max(0, float(inv.at[idx,"Quantity"] or 0) - used)
+    try:
+        inv.at[idx,"TotalValue"] = round(float(inv.at[idx,"Quantity"]) * float(inv.at[idx,"UnitPrice"]), 2)
+    except:
+        pass
+    save_df("mess_inventory", inv)
+    expenses = load_df("expenses")
+    expid = gen_id("EXP",6)
+    cost = used * float(inv.at[idx,"UnitPrice"] or 0)
+    expenses.loc[len(expenses)] = {"ExpenseID": expid, "Title": f"Consumed {inv.at[idx,'Name']}", "Amount": cost, "Date": today_str(), "Category":"mess_consumption", "Notes": ""}
+    save_df("expenses", expenses)
+    print("Recorded consumption & expense.")
+
+# ---------------------------------------
+# SECTION 10: Complaints & Maintenance
+# ---------------------------------------
+def lodge_complaint_student(reg=None):
+    comps = load_df("complaints")
+    if reg is None:
+        reg = input("Your RegNo: ").strip()
+    students = load_df("students")
+    name = ""
+    if (students["RegNo"] == reg).any():
+        name = students[students["RegNo"] == reg]["Name"].iloc[0]
+    ctype = input("Complaint Type (Cleanliness/Electricity/Water/Food/Other): ").strip()
+    desc = input("Description: ").strip()
+    cid = gen_id("CMP",6)
+    comps.loc[len(comps)] = {"ComplaintID": cid, "RegNo": reg, "Name": name, "Type": ctype, "Description": desc, "Status": "pending", "Date": now_str(), "ResolvedOn":"", "Remarks":""}
+    save_df("complaints", comps)
+    print(f"Complaint submitted. ID: {cid}")
+
+def view_my_complaints(reg):
+    comps = load_df("complaints")
+    my = comps[comps["RegNo"] == reg]
+    print(my.to_string(index=False) if not my.empty else "No complaints.")
+    pause()
+
+def admin_view_complaints():
+    comps = load_df("complaints")
+    print(comps.to_string(index=False) if not comps.empty else "No complaints.")
+    pause()
+
+def admin_resolve_complaint():
+    comps = load_df("complaints")
+    if comps.empty:
+        print("No complaints.")
+        return
+    print(comps.to_string(index=False))
+    cid = input("ComplaintID to resolve: ").strip()
+    if not ((comps["ComplaintID"] == cid).any()):
+        print("Not found.")
+        return
+    idx = comps[comps["ComplaintID"] == cid].index[0]
+    rem = input("Resolution notes: ").strip()
+    comps.at[idx,"Status"] = "resolved"
+    comps.at[idx,"ResolvedOn"] = now_str()
+    comps.at[idx,"Remarks"] = rem
+    save_df("complaints", comps)
+    print("Marked resolved.")
+
+def admin_delete_complaint():
+    comps = load_df("complaints")
+    if comps.empty:
+        print("No complaints.")
+        return
+    print(comps.to_string(index=False))
+    cid = input("ComplaintID to delete: ").strip()
+    if not ((comps["ComplaintID"] == cid).any()):
+        print("Not found.")
+        return
+    idx = comps[comps["ComplaintID"] == cid].index[0]
+    if str(comps.at[idx, "Status"]).lower() != "resolved":
+        print("Can only delete resolved complaints.")
+        return
+    confirm = input("Type DELETE to confirm removal: ").strip()
+    if confirm != "DELETE":
+        print("Cancelled.")
+        return
+    comps = comps[comps["ComplaintID"] != cid].reset_index(drop=True)
+    save_df("complaints", comps)
+    print("Complaint deleted.")
+
+# ---------------------------------------
+# SECTION 11: Finance (invoices/payments/expenses/report)
+# ---------------------------------------
+def create_invoice():
+    fees = load_df("fees")
+    students = load_df("students")
+    reg = input("RegNo: ").strip()
+    if not ((students["RegNo"] == reg).any()):
+        print("Student not found.")
+        return
+    try:
+        amount = float(input("Amount (₹): ").strip())
+    except:
+        amount = 0.0
+    days = int(input("Days until due (30): ").strip() or 30)
+    fid = gen_id("F",6)
+    due = (datetime.date.today() + datetime.timedelta(days=days)).isoformat()
+    fees.loc[len(fees)] = {"FeeID": fid, "RegNo": reg, "TotalFee": amount, "Paid": 0.0, "Due": amount, "DueDate": due, "Status":"pending", "InvoiceNo": f"INV-{reg}-{fid}", "PaidOn":"", "TxnID":""}
+    save_df("fees", fees)
+    print("Invoice created.")
+
+def list_pending_fees():
+    apply_late_fees()
+    fees = load_df("fees")
+    pending = fees[fees["Status"].str.lower() != "paid"]
+    print(pending[["FeeID","RegNo","TotalFee","Paid","Due","DueDate","Status"]].to_string(index=False) if not pending.empty else "No pending fees.")
+    pause()
+
+def mark_fee_paid():
+    fees = load_df("fees")
+    fid = input("FeeID to mark paid: ").strip()
+    if not ((fees["FeeID"] == fid).any()):
+        print("Not found.")
+        return
+    idx = fees[fees["FeeID"] == fid].index[0]
+    amt = float(fees.at[idx,"Due"] or 0.0)
+    fees.at[idx,"Paid"] = float(fees.at[idx,"Paid"] or 0.0) + amt
+    fees.at[idx,"Due"] = 0.0
+    fees.at[idx,"Status"] = "paid"
+    fees.at[idx,"PaidOn"] = now_str()
+    fees.at[idx,"TxnID"] = gen_id("TX",8)
+    expenses = load_df("expenses")
+    expid = gen_id("EXP",6)
+    expenses.loc[len(expenses)] = {"ExpenseID": expid, "Title": f"Fee {fees.at[idx,'InvoiceNo']}", "Amount": -amt, "Date": today_str(), "Category":"fee", "Notes": fees.at[idx,"TxnID"]}
+    save_df("fees", fees)
+    save_df("expenses", expenses)
+    print("Marked paid.")
+
+def add_expense():
+    exp = load_df("expenses")
+    title = input("Title: ").strip()
+    try:
+        amount = float(input("Amount (₹): ").strip())
+    except:
+        amount = 0.0
+    cat = input("Category: ").strip()
+    notes = input("Notes: ").strip()
+    eid = gen_id("EXP",6)
+    exp.loc[len(exp)] = {"ExpenseID": eid, "Title": title, "Amount": amount, "Date": today_str(), "Category": cat, "Notes": notes}
+    save_df("expenses", exp)
+    print("Expense added.")
+
+def finance_report():
+    apply_late_fees()
+    fees = load_df("fees")
+    expenses = load_df("expenses")
+    total_collected = 0.0
+    total_expenses = 0.0
+    pending = 0.0
+    if not fees.empty:
+        try:
+            total_collected = float(fees[fees["Status"].str.lower() == "paid"]["Paid"].astype(float).sum() or 0.0)
+            pending = float(fees[fees["Status"].str.lower() != "paid"]["Due"].astype(float).sum() or 0.0)
+        except:
+            pass
+    if not expenses.empty:
+        try:
+            total_expenses = float(expenses["Amount"].astype(float).sum() or 0.0)
+        except:
+            pass
+    net = total_collected - total_expenses
+    print("\n=== FINANCE REPORT ===")
+    print(f"Total collected: ₹{total_collected:.2f}")
+    print(f"Total expenses: ₹{total_expenses:.2f}")
+    print(f"Pending dues: ₹{pending:.2f}")
+    print(f"Net balance: ₹{net:.2f}")
+    pause()
+
+# ---------------------------------------
+# SECTION 12: Visitors & Announcements
+# ---------------------------------------
+def register_visitor():
+    vis = load_df("visitors")
+    reg = input("RegNo (leave blank if admin registering): ").strip() or ""
+    vname = input("Visitor name: ").strip()
+    rel = input("Relation: ").strip()
+    vdate = input(f"Visit date [default {today_str()}]: ").strip() or today_str()
+    vid = gen_id("V",6)
+    vis.loc[len(vis)] = {"VisitorID": vid, "RegNo": reg, "VisitorName": vname, "Relation": rel, "VisitDate": vdate, "CheckIn": now_str(), "CheckOut": "", "VerifiedBy": "Warden"}
+    save_df("visitors", vis)
+    print("Visitor registered. ID:", vid)
+
+def view_visitors():
+    vis = load_df("visitors")
+    print(vis.to_string(index=False) if not vis.empty else "No visitors.")
+    pause()
+
+def checkout_visitor():
+    vis = load_df("visitors")
+    vid = input("VisitorID to checkout: ").strip()
+    if not ((vis["VisitorID"] == vid).any()):
+        print("Not found.")
+        return
+    idx = vis[vis["VisitorID"] == vid].index[0]
+    vis.at[idx,"CheckOut"] = now_str()
+    save_df("visitors", vis)
+    print("Checked out.")
+
+def post_announcement():
+    ann = load_df("announcements")
+    title = input("Title: ").strip()
+    body = input("Body: ").strip()
+    expires = input("Expires on (YYYY-MM-DD) [optional]: ").strip()
+    aid = gen_id("ANN",6)
+    ann.loc[len(ann)] = {"AnnID": aid, "Title": title, "Body": body, "PostedOn": now_str(), "ExpiresOn": expires}
+    save_df("announcements", ann)
+    print("Announcement posted.")
+
+def view_announcements(student_view=False):
+    ann = load_df("announcements")
+    if ann.empty:
+        print("No announcements.")
+        pause(); return
+    if student_view:
+        t = datetime.date.today()
+        def keep(row):
+            ex = row.get("ExpiresOn","")
+            if ex == "" or str(ex).lower() in ["nan","none"]:
+                return True
+            try:
+                return datetime.date.fromisoformat(str(ex)) >= t
+            except:
+                return True
+        ann = ann[ann.apply(keep, axis=1)]
+    print(ann.to_string(index=False))
+    pause()
+
+def delete_announcement():
+    ann = load_df("announcements")
+    if ann.empty:
+        print("No announcements.")
+        return
+    print(ann.to_string(index=False))
+    aid = input("AnnID to delete: ").strip()
+    if not ((ann["AnnID"] == aid).any()):
+        print("Not found.")
+        return
+    confirm = input("Type DELETE to confirm removal: ").strip()
+    if confirm != "DELETE":
+        print("Cancelled.")
+        return
+    ann = ann[ann["AnnID"] != aid].reset_index(drop=True)
+    save_df("announcements", ann)
+    print("Announcement deleted.")
+
+# ---------------------------------------
+# SECTION 13: Polished menus
+# ---------------------------------------
+def room_management_menu():
+    while True:
+        print("\n ROOM MANAGEMENT")
+        print("==============================")
+        print("1)  Add New Room")
+        print("2)  View All Rooms")
+        print("3)  Show Available Rooms")
+        print("4)  Allocate Room to Student")
+        print("5)  View Transfer Requests")
+        print("6) ️ Handle Transfer Requests")
+        print("7)  Delete Room")
+        print("8)  Back")
+        ch = input("Enter your choice: ").strip()
+        if ch == "1": add_room()
+        elif ch == "2": list_rooms()
+        elif ch == "3": show_available_rooms()
+        elif ch == "4": allocate_room_to_student()
+        elif ch == "5": view_transfer_requests_admin()
+        elif ch == "6": handle_transfer_request_admin()
+        elif ch == "7": delete_room()
+        elif ch == "8": break
+        else: print("Invalid choice.")
+
+def student_management_menu():
+    while True:
+        print("\n‍ STUDENT MANAGEMENT")
+        print("==============================")
+        print("1)  Add Student")
+        print("2)  View Students")
+        print("3)  Search Student")
+        print("4) ️ Update Student Details")
+        print("5)  Delete Student")
+        print("6)  Back")
+        ch = input("Enter choice: ").strip()
+        if ch == "1": add_student()
+        elif ch == "2": view_students()
+        elif ch == "3": search_student()
+        elif ch == "4": update_student()
+        elif ch == "5": delete_student()
+        elif ch == "6": break
+        else: print("Invalid.")
+
+def mess_management_menu():
+    while True:
+        print("\n️ MESS MANAGEMENT")
+        print("==============================")
+        print("1)  Add Mess Item")
+        print("2)  View Inventory")
+        print("3) ️ Update Item")
+        print("4)  Delete Item")
+        print("5)  Consume Item (record usage)")
+        print("6) ️ Set Weekly Menu")
+        print("7)  View Menu")
+        print("8)  View Feedback")
+        print("9)  Back")
+        ch = input("Enter choice: ").strip()
+        if ch == "1": add_mess_item()
+        elif ch == "2": view_mess_inventory()
+        elif ch == "3": update_mess_item()
+        elif ch == "4": delete_mess_item()
+        elif ch == "5": consume_mess_item()
+        elif ch == "6": set_weekly_mess_menu()
+        elif ch == "7": view_weekly_menu()
+        elif ch == "8": view_mess_feedback()
+        elif ch == "9": break
+        else: print("Invalid.")
+
+def finance_menu():
+    while True:
+        print("\n FINANCE")
+        print("==============================")
+        print("1)  Create Invoice")
+        print("2)  List Pending Fees")
+        print("3)  Mark Fee Paid")
+        print("4)  Add Expense")
+        print("5)  Finance Report")
+        print("6)  Back")
+        ch = input("Enter choice: ").strip()
+        if ch == "1": create_invoice()
+        elif ch == "2": list_pending_fees()
+        elif ch == "3": mark_fee_paid()
+        elif ch == "4": add_expense()
+        elif ch == "5": finance_report()
+        elif ch == "6": break
+        else: print("Invalid.")
+
+def complaints_menu():
+    while True:
+        print("\n COMPLAINTS & MAINTENANCE")
+        print("==============================")
+        print("1)  Register Complaint (student)")
+        print("2)  View My Complaints (student)")
+        print("3)  Admin: View All Complaints")
+        print("4)  Admin: Resolve Complaint")
+        print("5)  Admin: Delete Resolved Complaint")
+        print("6)  Back")
+        ch = input("Enter choice: ").strip()
+        if ch == "1":
+            reg = input("Your RegNo (leave blank to enter later): ").strip() or None
+            lodge_complaint_student(reg)
+        elif ch == "2":
+            reg = input("Your RegNo: ").strip(); view_my_complaints(reg)
+        elif ch == "3": admin_view_complaints()
+        elif ch == "4": admin_resolve_complaint()
+        elif ch == "5": admin_delete_complaint()
+        elif ch == "6": break
+        else: print("Invalid.")
+
+def attendance_menu():
+    while True:
+        print("\n ATTENDANCE & LEAVE")
+        print("==============================")
+        print("1)  Mark Attendance (admin)")
+        print("2)  View Student Attendance")
+        print("3)  Apply Leave (student)")
+        print("4)  View Leaves (admin)")
+        print("5) ️ Handle Leave (admin)")
+        print("6)  Back")
+        ch = input("Enter choice: ").strip()
+        if ch == "1": mark_attendance_admin()
+        elif ch == "2":
+            reg = input("RegNo: ").strip(); view_attendance_student(reg)
+        elif ch == "3": apply_leave_student()
+        elif ch == "4": view_leaves_admin()
+        elif ch == "5": handle_leave_admin()
+        elif ch == "6": break
+        else: print("Invalid.")
+
+def visitors_menu():
+    while True:
+        print("\n VISITORS & ANNOUNCEMENTS")
+        print("==============================")
+        print("1)  Register Visitor")
+        print("2)  View Visitors")
+        print("3)  Checkout Visitor")
+        print("4)  Post Announcement (admin)")
+        print("5)  View Announcements")
+        print("6)  Delete Announcement")
+        print("7)  Back")
+        ch = input("Enter choice: ").strip()
+        if ch == "1": register_visitor()
+        elif ch == "2": view_visitors()
+        elif ch == "3": checkout_visitor()
+        elif ch == "4": post_announcement()
+        elif ch == "5": view_announcements(student_view=False)
+        elif ch == "6": delete_announcement()
+        elif ch == "7": break
+        else: print("Invalid.")
+
+# ---------------------------------------
+# SECTION 14: Main admin and student menus
+# ---------------------------------------
+def admin_main_menu():
+    while True:
+        print("\n==============================")
+        print(" HOSTEL ADMIN MENU")
+        print("==============================")
+        print("1)  Dashboard")
+        print("2)  Student Management")
+        print("3)  Room Management & Transfers")
+        print("4)  Attendance & Leave")
+        print("5) ️ Mess Management")
+        print("6)  Finance")
+        print("7)  Complaints & Maintenance")
+        print("8)  Visitors & Announcements")
+        print("9)  Change Admin Password")
+        print("0)  Logout")
+        ch = input("Enter choice: ").strip()
+        if ch == "1": admin_dashboard()
+        elif ch == "2": student_management_menu()
+        elif ch == "3": room_management_menu()
+        elif ch == "4": attendance_menu()
+        elif ch == "5": mess_management_menu()
+        elif ch == "6": finance_menu()
+        elif ch == "7": complaints_menu()
+        elif ch == "8": visitors_menu()
+        elif ch == "9": change_admin_password()
+        elif ch == "0": break
+        else: print("Invalid.")
+
+def student_main_menu(reg):
+    while True:
+        print(f"\n==============================")
+        print(f"‍ STUDENT MENU — {reg}")
+        print("==============================")
+        print("1)  View Profile")
+        print("2) ️ View Mess Menu (Today / Weekly)")
+        print("3)  Give Mess Feedback")
+        print("4)  Mark Attendance")
+        print("5)  Apply for Leave")
+        print("6)  View My Attendance & %")
+        print("7)  Register Complaint")
+        print("8)  Register Visitor")
+        print("9)  Request Room Transfer")
+        print("10)  View Announcements")
+        print("0)  Logout")
+        ch = input("Enter choice: ").strip()
+        if ch == "1":
+            s = load_df("students"); row = s[s["RegNo"]==reg]; print(row.to_string(index=False) if not row.empty else "Not found"); pause()
+        elif ch == "2":
+            sub = input("1-Today  2-Weekly : ").strip()
+            if sub=="1": todays_menu()
+            else: view_weekly_menu()
+        elif ch == "3": give_mess_feedback(reg)
+        elif ch == "4": student_mark_attendance(reg)
+        elif ch == "5": apply_leave_student()
+        elif ch == "6": view_attendance_student(reg)
+        elif ch == "7": lodge_complaint_student(reg)
+        elif ch == "8": register_visitor()
+        elif ch == "9": student_request_room_transfer(reg)
+        elif ch == "10": view_announcements(student_view=True)
+        elif ch == "0": break
+        else: print("Invalid.")
+
+# ---------------------------------------
+# SECTION 15: App entrypoint
+# ---------------------------------------
+def main():
+    ensure_csvs_and_headers()
+    print("\n======================================")
+    print("  HOSTEL MANAGEMENT SYSTEM (FINAL)")
+    print("======================================")
+    while True:
+        print("\nMain Menu")
+        print("1)  Admin Login")
+        print("2)  Student Login (by RegNo)")
+        print("3)  Exit")
+        ch = input("Enter choice: ").strip()
+        if ch == "1":
+            uname = input("Username: ").strip()
+            pwd = getpass.getpass("Password: ").strip()
+            auser, apwd = get_admin_credentials()
+            if uname == auser and pwd == apwd:
+                print("Login successful.")
+                admin_main_menu()
+            else:
+                print("Invalid admin credentials.")
+                pause()
+        elif ch == "2":
+            reg = input("Enter your RegNo: ").strip()
+            studs = load_df("students")
+            if (studs["RegNo"] == reg).any():
+                student_main_menu(reg)
+            else:
+                print("Student not found. Ask admin to add you.")
+                pause()
+        elif ch == "3":
+            print("Goodbye.")
+            break
+        else:
+            print("Invalid option.")
+            pause()
+
+if __name__ == "__main__":
+    main()
